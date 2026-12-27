@@ -102,7 +102,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
-| `signal_alarm` | Soft | Beeps when the picture gets weak ([below](#signal-alarm)): `Off`, `Soft`, `Loud`. Applies within a second. |
+| `signal_alarm` | Off | Beeps when the picture gets weak ([below](#signal-alarm)): `Off`, `Soft`, `Loud`. Applies within a second. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
@@ -449,9 +449,9 @@ size; a change shows within a second.
 
 ## Signal alarm
 
-The goggles' buzzer says that the picture gets weak, so that the pilot need not look for it on the HUD. It goes by what the
-reception HUD shows, whether that is on the screen or not ([view/alarm.h](view/alarm.h)), and is armed by three seconds of a good
-picture: an empty channel is silent.
+With `signal_alarm` at Soft or Loud the goggles' buzzer says that the picture gets weak, so that the pilot need not look for it on
+the HUD. It goes by what the reception HUD shows, whether that is on the screen or not ([view/alarm.h](view/alarm.h)), and is armed
+by three seconds of a good picture: an empty channel is silent.
 
 | | When | Beeps |
 |---|---|---|

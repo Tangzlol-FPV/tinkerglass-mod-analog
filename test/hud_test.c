@@ -119,7 +119,7 @@ int main(void) {
 
     /* the alarm goes by the card's colour, over the socket to the UI (beeper.c); Off forgets what it had heard */
     {
-        CHECK(d.signal_alarm == 1 && from("signal_alarm=Off\n").signal_alarm == 0 && from("signal_alarm=Loud\n").signal_alarm == 2);
+        CHECK(d.signal_alarm == 0 && from("signal_alarm=Soft\n").signal_alarm == 1 && from("signal_alarm=Loud\n").signal_alarm == 2 && from("signal_alarm=?\n").signal_alarm == 0);
         char root[] = "/tmp/tg-alarm-XXXXXX", dir[64];
         if (!mkdtemp(root)) abort();
         snprintf(dir, sizeof dir, "%s/analog", root);
@@ -138,6 +138,11 @@ int main(void) {
         CHECK(n[ALARM_LOST] == 1 && n[ALARM_BAD] == 0 && n[ALARM_WEAK] == 0);
         hud_alarm(out, &a, &gone, 0);
         CHECK(!a.armed);
+        /* Off, which is the default: a good picture that goes is silent */
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &good, 0);
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &gone, 0);
+        hud_alarms(n);
+        CHECK(!dgram_newest(ui, &m, sizeof m) && n[ALARM_LOST] == 1);
         close(out); close(ui);
         dgram_unlink(BEEP_SOCKET);
         rmdir(dir); rmdir(root);

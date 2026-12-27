@@ -27,6 +27,6 @@ test("when the alarm sounds", () => {
 test("the setting's options are the viewer's", () => {
   const f = JSON.parse(readFileSync(join(DIR, "../mod.json"), "utf8")).config.signal_alarm;
   assert.deepEqual(f.options, ["Off", "Soft", "Loud"]);
-  assert.equal(f.default, "Soft");
+  assert.equal(f.default, "Off");
   assert.match(readFileSync(join(DIR, "../view/settings.c"), "utf8"), /ALARM\[\] = \{ "Off", "Soft", "Loud", NULL \}/);
 });
