@@ -54,12 +54,30 @@ static void alarms(void)
     k = 0;
     for (int i = 0; i < 100; i++) k += looks(&a, 5, 1, 2, &l) + looks(&a, ALARM_CALM - 1, 1, 3, &l);
     CHECK(k > 1 && k <= 1 + 1400 / ALARM_REMIND);
+    /* the better looks have to come in a row: nine, a weak one, and it is counted from the start */
+    a = armed();
+    CHECK(looks(&a, 5, 1, 2, &l) == 1 && looks(&a, ALARM_CALM - 1, 1, 3, &l) == 0 && looks(&a, 1, 1, 2, &l) == 0);
+    CHECK(looks(&a, ALARM_CALM - 1, 1, 3, &l) == 0 && a.level == ALARM_WEAK && looks(&a, 5, 1, 2, &l) == 0);
+    CHECK(looks(&a, ALARM_CALM, 1, 3, &l) == 0 && a.level == ALARM_NONE && looks(&a, 5, 1, 2, &l) == 1);
+    /* the same after a torn picture */
+    a = armed();
+    CHECK(looks(&a, 3, 1, 1, &l) == 1 && looks(&a, ALARM_CALM - 1, 1, 3, &l) == 0 && looks(&a, 1, 1, 1, &l) == 0);
+    CHECK(looks(&a, ALARM_CALM - 1, 1, 3, &l) == 0 && a.level == ALARM_BAD && looks(&a, 1, 1, 3, &l) == 0 && a.level == ALARM_NONE);
     /* a picture that stays weak after a torn one is said, also when one look now and then is torn */
     a = armed();
     looks(&a, 3, 1, 1, &l);
     k = 0;
     for (int i = 0; i < 100; i++) k += looks(&a, 8, 1, 2, &l) + looks(&a, 1, 1, 1, &l);
     CHECK(k >= 900 / ALARM_REMIND - 1);
+    /* and with a good look among the weak ones: the torn picture's level is left, or there would be no alarm any more */
+    static const int MIXED[][2][6] = { { { 2, 3, 2, 1 }, { 4, 1, 3, 1 } }, { { 2, 3, 1 }, { 4, 1, 1 } }, { { 2, 1, 3 }, { 3, 2, 1 } } };
+    for (int p = 0; p < 3; p++) {
+        a = armed();
+        looks(&a, 3, 1, 1, &l);
+        k = 0;
+        for (int i = 0; i < 100; i++) for (int j = 0; MIXED[p][0][j]; j++) k += looks(&a, MIXED[p][1][j], 1, MIXED[p][0][j], &l);
+        CHECK(k >= 600 / ALARM_REMIND - 3 && l == ALARM_WEAK);
+    }
 
     /* gone: at once, for 5 s, then silence, also after hours; and all of it again after the next good picture */
     a = armed();

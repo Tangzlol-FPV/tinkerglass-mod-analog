@@ -21,7 +21,8 @@ enum { ALARM_NONE = 0, ALARM_WEAK, ALARM_BAD, ALARM_LOST, ALARM_LEVELS };
 typedef struct {
     int armed, good;            /* good: looks in a row */
     int up[ALARM_LEVELS];       /* looks in a row at that level or a worse one */
-    int level, since, times, calm;
+    int level, since, times;
+    int calm;                   /* looks since the level's last one that were better than it, but not good */
 } alarm_t;
 
 static inline void alarm_reset(alarm_t *a) { memset(a, 0, sizeof *a); }
@@ -32,8 +33,8 @@ static inline int alarm_look(alarm_t *a, int video, int quality)
 {
     static const int NEED[ALARM_LEVELS] = { 0, 5, 3, 1 };       /* one burst of Wi-Fi is no alarm */
     const int now = !video ? ALARM_LOST : quality <= 1 ? ALARM_BAD : quality == 2 ? ALARM_WEAK : ALARM_NONE;
+    a->good = now == ALARM_NONE ? a->good + 1 : 0;
     if (!a->armed) {
-        a->good = now == ALARM_NONE ? a->good + 1 : 0;
         if (a->good >= ALARM_ARM) { alarm_reset(a); a->armed = 1; }
         return ALARM_NONE;
     }
@@ -45,8 +46,10 @@ static inline int alarm_look(alarm_t *a, int video, int quality)
     a->since++;
     if (to > a->level) { a->level = to; a->since = a->times = a->calm = 0; return to; }
     if (to < a->level) {
-        /* only a better look counts: the first looks of the next weak spell are none */
-        if (now < a->level && ++a->calm >= ALARM_CALM) { a->level = to; a->since = a->times = a->calm = 0; }
+        /* good looks count in a row: a weak one among them starts that count again. Weak ones after a torn picture add up,
+         * with a torn or a good one between them as well: its level has to be left for the weak one to be heard */
+        if (now != ALARM_NONE && now < a->level) a->calm++;
+        if (a->calm + a->good >= ALARM_CALM) { a->level = to; a->since = a->times = a->calm = 0; }
         return ALARM_NONE;
     }
     a->calm = 0;
