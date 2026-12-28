@@ -48,6 +48,15 @@
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
 #define START_AFTER_S 5
+/* Analog that was on last waits this long past START_AFTER_S for the UI to have its aircraft type
+ * (stock_ui_type_known): taken before it asked, the radio leaves the UI without one, and OK opens no menu. */
+#define TYPE_WAIT_S 15
+
+/* 1: take the radio now, after `waited` rounds past START_AFTER_S */
+static int resume_due(int waited, int type_known)
+{
+    return type_known || waited >= TYPE_WAIT_S * 1000 / POLL_MS;
+}
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -247,7 +256,7 @@ static int64_t wall_ms(void)
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
-static char g_flying[192];
+static char g_flying[192], g_rec[192], g_rec_taken[200];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
@@ -326,7 +335,7 @@ static int service_runs(void)
 }
 
 /* As the menu starts an app: not our child, its own session, and without our
- * preloads. Its messages go to a file that starts anew with it. */
+ * preloads. Its messages go to a file that starts anew with it; O_APPEND so that no writer's own offset can overwrite. */
 static void service_start(void)
 {
     extern char **environ;
@@ -341,7 +350,7 @@ static void service_start(void)
     if (pid == 0) {
         if (fork() != 0) _exit(0);
         setsid();
-        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (nul >= 0) dup2(nul, 0);
         if (out < 0) out = nul;
         if (out >= 0) { dup2(out, 1); dup2(out, 2); }
@@ -463,6 +472,17 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
+/* Another mod's request file, consumed; anything but "on" and "off" asks nothing */
+static int rec_request(void)
+{
+    char v[8];
+    /* taken before it is read: one that replaces it meanwhile is the next round's */
+    if (rename(g_rec, g_rec_taken)) return REC_ASK_NONE;
+    const long n = read_file(g_rec_taken, v, sizeof v);
+    remove(g_rec_taken);        /* a directory too: it would stop the next one */
+    return n == 2 && !memcmp(v, "on", 2) ? REC_ASK_START : n == 3 && !memcmp(v, "off", 3) ? REC_ASK_STOP : REC_ASK_NONE;
+}
+
 static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
@@ -476,6 +496,7 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
+    record_request(rec_request());
     record_step(on, have ? status : NULL);
 }
 
@@ -536,7 +557,8 @@ static void *worker(void *arg)
 {
     econf_t c;
     (void)arg;
-    if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
+    const int resume = was_analog(&c);
+    if (resume) g_coming = (START_AFTER_S + TYPE_WAIT_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
@@ -545,6 +567,19 @@ static void *worker(void *arg)
         home_step();
         usleep(POLL_MS * 1000);
     }
+    int waited = 0;
+    for (; resume && !resume_due(waited, stock_ui_type_known()); waited++) {
+        stock_ui_step();
+        flying_step();
+        home_step();
+        usleep(POLL_MS * 1000);
+    }
+    if (resume) {               /* the rounds it did not wait no longer hold the UI as analog */
+        g_coming -= TYPE_WAIT_S * 1000 / POLL_MS - waited;
+        if (g_coming < 0) g_coming = 0;
+    }
+    if (resume && !stock_ui_type_known()) TG_LOG(H, TG_WARN, "the UI has no aircraft type after %d s: analog takes the radio all the same", START_AFTER_S + TYPE_WAIT_S);
+    else if (waited) TG_LOG(H, TG_INFO, "waited %d ms for the UI's aircraft type", waited * POLL_MS);
     service_resume();
     for (;;) {
         flying_step();
@@ -563,7 +598,7 @@ static void entry_run_paths(const tg_host *host, const char *fallback)
     char run[200];
     const int have_run = host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0;
     if (have_run) snprintf(g_home, sizeof g_home, "%s/" TG_HOME_STATUS, run);
-    snprintf(g_out, sizeof g_out, "%s/service.log", have_run ? run : fallback);
+    snprintf(g_out, sizeof g_out, "%s/" TG_SERVICE_LOG_FILE, have_run ? run : fallback);
 }
 
 int analog_entry_start(const tg_host *host)
@@ -588,6 +623,9 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
+    snprintf(g_rec, sizeof g_rec, "%s/" TG_RECORD_REQUEST_FILE, g_dir);
+    snprintf(g_rec_taken, sizeof g_rec_taken, "%s.taken", g_rec);
+    unlink(g_rec);        /* so is a request */
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);
@@ -607,5 +645,6 @@ int test_works(const char *status) { return works(status); }
 int test_clean_exit_ack(const char *status, int changed) { return clean_exit_ack(status, changed); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
+int test_resume_due(int waited, int type_known) { return resume_due(waited, type_known); }
 int test_home(char *out, size_t n, const char *conf, const char *status, int running, int coming, int flying, int failed) { return home_text(out, n, "pid=7\nstart=9\n", conf, status, running, coming, flying, failed); }
 #endif

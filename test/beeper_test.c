@@ -9,7 +9,7 @@ static int fails;
 
 static struct { int hz, duty, ms; } played[64];
 static int nplayed;                                     /* atomic */
-static int busy_ms;
+static int hold;                                        /* atomic: a note sounds until it is 0 again */
 static void *instance(void) { return &played; }
 static int play_back(void *m, int hz, int duty, int ms)
 {
@@ -17,7 +17,7 @@ static int play_back(void *m, int hz, int duty, int ms)
     const int i = __atomic_load_n(&nplayed, __ATOMIC_RELAXED);
     if (i < 64) { played[i].hz = hz; played[i].duty = duty; played[i].ms = ms; }
     __atomic_store_n(&nplayed, i + 1, __ATOMIC_RELEASE);
-    usleep((useconds_t)busy_ms * 1000);
+    while (__atomic_load_n(&hold, __ATOMIC_ACQUIRE)) usleep(1000);
     return 0;
 }
 static int count(void) { return __atomic_load_n(&nplayed, __ATOMIC_ACQUIRE); }
@@ -83,10 +83,13 @@ int main(void)
     CHECK(count() == 4);
 
     /* while one sounds, only the last of those that come is kept */
-    busy_ms = 150;
+    __atomic_store_n(&hold, 1, __ATOMIC_RELEASE);
     CHECK(dgram_send(out, BEEP_SOCKET, &one, sizeof one));
-    usleep(40000);
+    wait_for(5);
+    CHECK(count() == 5);                                                        /* it sounds, and goes on */
     for (int hz = 2000; hz <= 2500; hz += 100) { const beep_msg m = beep_row(1, hz, 20, 30, 0); CHECK(dgram_send(out, BEEP_SOCKET, &m, sizeof m)); }
+    CHECK(count() == 5);
+    __atomic_store_n(&hold, 0, __ATOMIC_RELEASE);
     wait_for(6);
     usleep(200000);
     CHECK(count() == 6 && played[5].hz == 2500);

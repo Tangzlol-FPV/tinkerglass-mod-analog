@@ -30,6 +30,12 @@ static ino_t inode(const char *p) {
 #define ANTS(m) (TG_ANTS_HUD_SWAP ? ((m) & 5u) << 1 | ((m) & 10u) >> 1 : (unsigned)(m))
 #define POWER(r0, r1, a2, a3) { [0 ^ TG_ANTS_HUD_SWAP] = r0, [1 ^ TG_ANTS_HUD_SWAP] = r1, [2 ^ TG_ANTS_HUD_SWAP] = a2, [3 ^ TG_ANTS_HUD_SWAP] = a3 }
 
+/* until the HUD's thread, last in line for a core, has taken it: 2 s at most */
+static int tone_comes(uint32_t w) {
+    for (int i = 0; i < 400 && hud_tone() != w; i++) usleep(5000);
+    return hud_tone() == w;
+}
+
 static g3h_cache_t cache;
 static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = ANTS(4), .channel = "R6" }; }
 
@@ -111,6 +117,38 @@ int main(void) {
     CHECK(p.used == (A2 | A3 | R0 | R1) && p.shown == p.used);
     CHECK(p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 3 && p.bars[G3H_R1] == 2 && p.bars[G3H_R0] == 0);
 
+    /* the alarm goes by the card's colour, over the socket to the UI (beeper.c); Off forgets what it had heard */
+    {
+        CHECK(d.signal_alarm == 0 && from("signal_alarm=Soft\n").signal_alarm == 1 && from("signal_alarm=Loud\n").signal_alarm == 2 && from("signal_alarm=?\n").signal_alarm == 0);
+        char root[] = "/tmp/tg-alarm-XXXXXX", dir[64];
+        if (!mkdtemp(root)) abort();
+        snprintf(dir, sizeof dir, "%s/analog", root);
+        if (mkdir(dir, 0755) < 0 || setenv("TG_RUN_ROOT", root, 1) < 0) abort();
+        alarm_t a = { 0 };
+        g3h_params_t good = { .cvbs_ok = 1, .quality = 3 }, gone = { 0 };
+        const int out = dgram_open(), ui = dgram_listen(BEEP_SOCKET);
+        beep_msg m;
+        unsigned n[ALARM_LEVELS];
+        CHECK(out >= 0 && ui >= 0);
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &good, 1);
+        CHECK(!dgram_newest(ui, &m, sizeof m));
+        hud_alarm(out, &a, &gone, 1);
+        CHECK(dgram_newest(ui, &m, sizeof m) && beep_ok(&m, sizeof m) && m.note[0].hz == 2000);
+        hud_alarms(n);
+        CHECK(n[ALARM_LOST] == 1 && n[ALARM_BAD] == 0 && n[ALARM_WEAK] == 0);
+        hud_alarm(out, &a, &gone, 0);
+        CHECK(!a.armed);
+        /* Off, which is the default: a good picture that goes is silent */
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &good, 0);
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &gone, 0);
+        hud_alarms(n);
+        CHECK(!dgram_newest(ui, &m, sizeof m) && n[ALARM_LOST] == 1);
+        close(out); close(ui);
+        dgram_unlink(BEEP_SOCKET);
+        rmdir(dir); rmdir(root);
+        unsetenv("TG_RUN_ROOT");
+    }
+
     /* a receiver on its antenna in the headband: its row says so, in its place and with its bars; not with fewer than four */
     CHECK(p.headband == 0 && !strcmp(g3h_ant_name(&p, G3H_A2), "A2"));
     in.headband = 2; hud_params(&in, &d, &shown, &p);
@@ -118,22 +156,6 @@ int main(void) {
     CHECK(!strcmp(g3h_ant_name(&p, G3H_R0), "R0") && !strcmp(g3h_ant_name(&p, G3H_R1), "R1") && p.bars[G3H_A3] == 3);
     in.four = 0; hud_params(&in, &d, &shown, &p); CHECK(p.headband == 0);
     in.four = 1; in.headband = 0;
-
-    /* the finder's numbers: each antenna's level as its bars have it; with fewer than four none is known */
-    {
-        finder_sample_t f;
-        hud_in_t all = { .ants = 15, .four = 1, .power = POWER(0, 1, 100, 10), .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
-        hud_finder(&all, &f);
-        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.lines == 95 && f.four && !strcmp(f.channel, "R6"));
-        CHECK(f.ant[0] == FINDER_NO_DB && f.ant[1] == -70 && f.ant[2] == -50 && f.ant[3] == -60);
-        hud_in_t one = { .ants = ANTS(4), .sync = 40, .signal_db = -61 };
-        hud_finder(&one, &f);
-        CHECK(!f.four && f.db == -61 && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
-        /* no frame of the radio yet: no level, not 0 dB */
-        hud_in_t none = { .channel = "R6" };
-        hud_finder(&none, &f);
-        CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
-    }
 
     /* near the end of range: amber before the lines fail, once it has been down to one bar for 2 s; as long to go */
     in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
@@ -289,9 +311,10 @@ int main(void) {
     /* a stop does not wait for the HUD's next look, 200 ms away */
     char run_dir[] = "/tmp/tg-hud-run-XXXXXX";
     if (!mkdtemp(run_dir)) abort();
-    char disp_dir[300];
+    char disp_dir[300], analog_dir[300];
     snprintf(disp_dir, sizeof disp_dir, "%s/display", run_dir);
-    if (mkdir(disp_dir, 0755) < 0 || setenv("TG_RUN_ROOT", run_dir, 1) < 0) abort();
+    snprintf(analog_dir, sizeof analog_dir, "%s/analog", run_dir);
+    if (mkdir(disp_dir, 0755) < 0 || mkdir(analog_dir, 0755) < 0 || setenv("TG_RUN_ROOT", run_dir, 1) < 0) abort();
     struct timespec a, b;
     R.lock = open("/dev/null", O_RDWR); R.sample = still; R.config = ""; R.quit = eventfd(0, 0);
     if (R.lock < 0 || R.quit < 0 || pthread_create(&R.th, NULL, run, NULL) != 0) {
@@ -303,9 +326,28 @@ int main(void) {
     }
     R.on = 1;
     usleep(50000);
+    /* the adjuster's settings come through while the thread waits for its next look; what is not one changes nothing */
+    {
+        const int out = dgram_open();
+        const uint32_t w = tone_pack((tone_set_t){ 2, -3, 4 }), other = 0x01020304u;
+        CHECK(hud_tone() == 0);
+        int sent = 0;
+        for (int i = 0; i < 400 && !(sent = dgram_send(out, TONE_SOCKET, &w, sizeof w)); i++) usleep(5000);     /* it may not listen yet */
+        CHECK(sent && tone_comes(w));
+        /* a good one is not lost among others that come with it */
+        const uint32_t w2 = tone_pack((tone_set_t){ -1, 0, 0 });
+        const uint32_t longer[3] = { tone_pack((tone_set_t){ 9, 9, 9 }), 0, 0 };     /* begins as a good one: cut to its length it would be one */
+        CHECK(dgram_send(out, TONE_SOCKET, &w2, sizeof w2));
+        CHECK(dgram_send(out, TONE_SOCKET, &other, sizeof other) && dgram_send(out, TONE_SOCKET, "x", 1) && dgram_send(out, TONE_SOCKET, longer, sizeof longer));
+        CHECK(tone_comes(w2));
+        usleep(50000);
+        CHECK(hud_tone() == w2);
+        close(out);
+    }
     clock_gettime(CLOCK_MONOTONIC, &a); hud_stop(); clock_gettime(CLOCK_MONOTONIC, &b);
     CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 100);
     rmdir(disp_dir);
+    CHECK(rmdir(analog_dir) == 0);               /* the socket went with the thread */
     rmdir(run_dir);
 
     if (fails) return 1;

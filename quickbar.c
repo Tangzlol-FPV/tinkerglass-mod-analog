@@ -5,7 +5,7 @@
  *
  *   Search    OK: a new search of the band and the channel list (channels.c), as the list's own Search;
  *             while a picture is on air it needs a second OK within CONFIRM_MS, as in the list
- *   Find      OK: the finder, a page in the bar's place (finder.c), for a drone that is down
+ *   Picture   OK: brightness, contrast and colour, a page in the bar's place (adjust.c)
  *   Band      Up/Down: the band letter
  *   Channel   Up/Down: the channel number
  *   ---
@@ -33,7 +33,7 @@
 #include <unistd.h>
 
 #include "tg_ui.h"
-#include "finder_draw.h"
+#include "adjust_draw.h"
 #include "tg_request.h"
 #include "files_lock.h"
 #include "tgc.h"
@@ -112,9 +112,9 @@ static void band_step(int *b, int *c, int dir)
 #define BAR_X ((TG_UI_W - BAR_W) / 2)
 #define BAR_Y (TG_UI_H - BAR_H - 36)
 /* the popup: room for the bar and its page, which stand on the same line; what is not drawn on is not seen */
-#define POP_Y FD_Y
+#define POP_Y AD_Y
 #define POP_H (BAR_Y + BAR_H - POP_Y)
-_Static_assert(FD_Y <= BAR_Y && FD_Y + FD_H <= BAR_Y + BAR_H && FD_X >= BAR_X && FD_X + FD_W <= BAR_X + BAR_W, "the finder's card");
+_Static_assert(AD_Y <= BAR_Y && AD_Y + AD_H <= BAR_Y + BAR_H && AD_X >= BAR_X && AD_X + AD_W <= BAR_X + BAR_W, "the adjuster's bar");
 
 #define C_BAR      0xd8101214u
 #define C_BAR_EDGE 0x40ffffffu
@@ -127,7 +127,7 @@ _Static_assert(FD_Y <= BAR_Y && FD_Y + FD_H <= BAR_Y + BAR_H && FD_X >= BAR_X &&
 #define C_PENDING  0xffffb020u
 #define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_FIND, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
+enum { T_SEARCH, T_PICTURE, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
 
 typedef struct {
     int band, channel;             /* what Band and Channel show */
@@ -325,7 +325,7 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     snprintf(fr, sizeof fr, "%d", MHZ[s->band][s->channel]);
     tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
          search_note ? C_PENDING : C_VALUE, 0, 0, 0);
-    tile(ui, T_FIND, focus == T_FIND, "LOST DRONE", "Find", NULL, C_VALUE, 0, 0, 0);
+    tile(ui, T_PICTURE, focus == T_PICTURE, "PICTURE", "Adjust", NULL, C_VALUE, 0, 0, 0);
     tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
     tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
     /* what OK would tune, or what the last OK did */
@@ -394,9 +394,9 @@ int main(void)
                 const int r = search();
                 if (r == 0) close_after = 1;
                 else { search_note = r == -2 ? "Armed" : "Failed"; search_armed = 0; }
-            } else if (focus == T_FIND) {
+            } else if (focus == T_PICTURE) {
                 wipe(ui);
-                finder_page(ui);
+                adjust_page(ui);
                 close_after = 1;
             } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
                 const int r = tune(&s);
@@ -411,5 +411,6 @@ int main(void)
         draw(ui, &s, focus, search_note, apply_note);
     }
     tg_ui_close(ui);
+    adjust_finish();
     return 0;
 }

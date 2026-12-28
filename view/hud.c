@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 #include "tg_contract.h"
 #include "../dgram.h"
@@ -110,20 +111,6 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
-void hud_finder(const hud_in_t *in, finder_sample_t *out) {
-    const int any = in->ants != 0;                      /* no frame of the radio yet: signal_db's 0 is no level */
-    *out = (finder_sample_t){ .magic = FINDER_MAGIC, .db = (int16_t)(any ? in->signal_db : FINDER_NO_DB),
-                              .lines = (uint8_t)(any ? in->sync : 0), .four = any && in->four };
-    float max = 0;
-    for (int a = 0; a < 4; a++) if (in->power[a] > max) max = in->power[a];
-    for (int a = 0; a < 4; a++) {
-        const float p = in->power[a];
-        const long db = out->four && max > 0 && p > max * 1e-6f ? in->signal_db + lrintf(10 * log10f(p / max)) : FINDER_NO_DB;
-        out->ant[a ^ TG_ANTS_HUD_SWAP] = (int8_t)(db < FINDER_NO_DB ? FINDER_NO_DB : db > 127 ? 127 : db);
-    }
-    if (in->channel) for (size_t i = 0; i < sizeof out->channel - 1 && in->channel[i]; i++) out->channel[i] = in->channel[i];
-}
-
 static void hud_withdraw(hud_out_t *o) {
     if (unlink(o->path) == 0 || errno == ENOENT) {
         if (o->map) { munmap(o->map, o->len); o->map = NULL; }
@@ -179,13 +166,50 @@ static struct {
     const char *config;
 } R = { .quit = -1, .lock = -1 };
 
-/* 200 ms; 1 at once when the HUD is to stop */
-static int wait_quit(void) { return poll(&(struct pollfd){ R.quit, POLLIN, 0 }, 1, 200) > 0; }
+static uint32_t g_tone;                 /* atomic; 0: nothing changed */
+uint32_t hud_tone(void) { return __atomic_load_n(&g_tone, __ATOMIC_RELAXED); }
+void hud_tone_set(uint32_t packed) { __atomic_store_n(&g_tone, packed, __ATOMIC_RELAXED); }
+
+static long mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* 200 ms; 1 at once when the HUD is to stop. What the adjuster sends meanwhile (tone: its socket, or -1) counts at once */
+static int wait_quit(int *tone) {
+    const long until = mono_ms() + 200;
+    for (long left; (left = until - mono_ms()) > 0;) {
+        struct pollfd p[2] = { { R.quit, POLLIN, 0 }, { *tone, POLLIN, 0 } };      /* a negative one is not looked at */
+        const int r = poll(p, 2, (int)left);
+        if (r < 0 && errno != EINTR) { usleep((useconds_t)left * 1000); return 0; }     /* never a wait that does not wait */
+        if (r <= 0) continue;
+        if (p[0].revents) return 1;
+        uint32_t w;
+        ssize_t n;
+        for (int i = 0; p[1].revents & POLLIN && i < 64 && (n = recv(*tone, &w, sizeof w, MSG_DONTWAIT | MSG_TRUNC)) >= 0; i++)
+            if (n == sizeof w && w >> 24 == TONE_MAGIC) hud_tone_set(w);
+        if (p[1].revents & (POLLERR | POLLHUP | POLLNVAL)) { close(*tone); *tone = -1; }
+    }
+    return 0;
+}
 static g3h_cache_t g_cache;                         /* 0.9 MB */
 
 static void run_path(char *out, size_t n, const char *name) {
     const char *root = getenv("TG_RUN_ROOT");
     snprintf(out, n, "%s/%s", root && *root ? root : TG_PATH_RUN, name);
+}
+
+static unsigned g_alarms[ALARM_LEVELS];                 /* atomic */
+void hud_alarms(unsigned out[ALARM_LEVELS]) { for (int l = 0; l < ALARM_LEVELS; l++) out[l] = __atomic_load_n(&g_alarms[l], __ATOMIC_RELAXED); }
+
+/* After hud_params: its colour is what the alarm goes by */
+static void hud_alarm(int fd, alarm_t *a, const g3h_params_t *p, int loud) {
+    if (!loud) { alarm_reset(a); return; }
+    const int level = alarm_look(a, p->cvbs_ok, p->quality);
+    if (!level) return;
+    const beep_msg m = alarm_sound(level, loud);
+    if (dgram_send(fd, BEEP_SOCKET, &m, sizeof m)) __atomic_fetch_add(&g_alarms[level], 1u, __ATOMIC_RELAXED);
 }
 
 static void *run(void *arg) {
@@ -194,39 +218,41 @@ static void *run(void *arg) {
     pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
     setpriority(PRIO_PROCESS, 0, 10);
     hud_out_t out = { .map = NULL };
+    int tone = -1;
     run_path(out.path, sizeof out.path, TG_FILE_OVERLAY);
     /* The lock is what core.display shows the card for; it goes with this process, also when it crashes. Taken here,
      * not on the viewer's way, and tried again: core.display's look holds it shared for a moment every 20 ms, and a
      * viewer that is restarting may still hold it. */
     for (int warned = 0; flock(R.lock, LOCK_EX | LOCK_NB) < 0; warned = 1) {
         if (!warned) fprintf(stderr, "hud: the overlay is taken, trying again\n");
-        if (wait_quit()) return NULL;
+        if (wait_quit(&tone)) return NULL;
     }
-    const int finder = dgram_open();
+    if ((tone = dgram_listen(TONE_SOCKET)) < 0) fprintf(stderr, "hud: no socket for the picture's settings: %s\n", strerror(errno));
     unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     hud_shown_t shown = { 0 };
     hud_battery_t batt = HUD_BATTERY_NONE;
+    alarm_t alarm = { 0 };
+    const int sounds = dgram_open();
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
-        finder_sample_t f;
-        hud_finder(&in, &f);
-        dgram_send(finder, FINDER_SOCKET, &f, sizeof f);        /* nobody listens unless the finder is open */
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
+        hud_alarm(sounds, &alarm, &p, set.signal_alarm);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
         __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
-        if (wait_quit()) break;
+        if (wait_quit(&tone)) break;
     }
+    if (sounds >= 0) close(sounds);
     g_cache.main_valid = 0;
     hud_publish(&out, &g_cache);                    /* the card goes with the picture */
-    if (finder >= 0) close(finder);
+    if (tone >= 0) { close(tone); dgram_unlink(TONE_SOCKET); }      /* before the lock goes: the next viewer's is not touched */
     return NULL;
 }
 

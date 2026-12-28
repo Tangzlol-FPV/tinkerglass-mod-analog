@@ -363,12 +363,13 @@ static void *worker(void *arg)
                 clip_poll_start(H);
                 stock_ui_start(H);
                 beeper_start(H);
-            }
+            } else stock_ui_no_lookup();
             return NULL;
         }
         usleep(250 * 1000);
     }
     NOTE(TG_WARN, "not installed: libew_gls.so never loaded");
+    stock_ui_no_lookup();
     return NULL;
 }
 
@@ -398,7 +399,10 @@ int tg_mod_init(const tg_host *host)
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     int r = pthread_create(&th, &a, worker, NULL);
     pthread_attr_destroy(&a);
-    if (r != 0) TG_LOG(H, TG_ERROR, "off: no worker thread");
+    if (r != 0) {
+        TG_LOG(H, TG_ERROR, "off: no worker thread");
+        stock_ui_no_lookup();
+    }
     if (analog_entry_start(host) != 0)   /* consumes the press files */
         TG_LOG(H, TG_ERROR, "off: no entry thread");
     return 0;   /* everything above only declined; the start stays healthy */
