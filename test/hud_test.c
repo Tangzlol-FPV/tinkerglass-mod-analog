@@ -168,9 +168,9 @@ int main(void) {
         hud_finder(&one, &f);
         CHECK(!f.four && f.db == -61 && f.lines == 40 && f.ant[1] == FINDER_NO_DB && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
         /* no frame of the radio yet: no level, not 0 dB */
-        const hud_in_t none = { .channel = "R6" };
+        const hud_in_t none = { .sync = 40, .four = 1, .power = POWER(1, 1, 100, 10), .channel = "R6" };
         hud_finder(&none, &f);
-        CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
+        CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && f.ant[2] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
 
         /* over its socket, as long as somebody listens */
         char root[] = "/tmp/tg-levels-XXXXXX", dir[64];
@@ -190,6 +190,9 @@ int main(void) {
         beep_msg m;
         for (int i = 0; i < 2 * ALARM_ARM; i++) { hud_sounds(out, &a, &all, &good, 1); CHECK(dgram_newest(ear, &f, sizeof f)); }
         hud_sounds(out, &a, &all, &gone, 1);
+        CHECK(dgram_newest(ear, &f, sizeof f));
+        hud_sounds(out, &a, &all, &gone, 0);            /* the alarm's setting is not the finder's: told with it off too */
+        CHECK(dgram_newest(ear, &f, sizeof f));
         close(ear);
         dgram_unlink(FINDER_SOCKET);
         CHECK(!hud_levels(out, &all));
