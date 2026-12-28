@@ -11,6 +11,7 @@
 #include "radio.h"
 #include "settings.h"
 #include "tg_popup.h"
+#include "../finder.h"
 #include "../tone.h"
 
 /* what the viewer knows, every 200 ms */
@@ -63,6 +64,8 @@ static inline int hud_lines(hud_lines_t *w, uint64_t now) {
  * `low`: the looks at one bar or none, up and down; `weak`: that has lasted. */
 typedef struct { int db, ant[4], sync, low, weak; } hud_shown_t;
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out);
+/* What a finder is told (../finder.h): the levels as they come, each antenna's as hud_params has it */
+void hud_finder(const hud_in_t *in, finder_sample_t *out);
 /* Any thread: the picture's brightness, contrast and colour (../tone.h, tone_pack). The HUD's thread takes the adjuster's
  * changes from its socket as they come */
 uint32_t hud_tone(void);

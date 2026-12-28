@@ -111,6 +111,27 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
+void hud_finder(const hud_in_t *in, finder_sample_t *out) {
+    const int any = in->ants != 0;                      /* no frame of the radio yet: signal_db's 0 is no level */
+    *out = (finder_sample_t){ .magic = FINDER_MAGIC, .db = (int16_t)(any ? in->signal_db : FINDER_NO_DB),
+                              .lines = (uint8_t)(any ? in->sync : 0), .four = any && in->four };
+    float max = 0;
+    for (int a = 0; a < 4; a++) if (in->power[a] > max) max = in->power[a];
+    for (int a = 0; a < 4; a++) {
+        const float p = in->power[a];
+        const long db = out->four && max > 0 && p > max * 1e-6f ? in->signal_db + lrintf(10 * log10f(p / max)) : FINDER_NO_DB;
+        out->ant[a ^ TG_ANTS_HUD_SWAP] = (int8_t)(db < FINDER_NO_DB ? FINDER_NO_DB : db > 127 ? 127 : db);
+    }
+    if (in->channel) for (size_t i = 0; i < sizeof out->channel - 1 && in->channel[i]; i++) out->channel[i] = in->channel[i];
+}
+
+/* 1: a finder listens */
+static int hud_levels(int fd, const hud_in_t *in) {
+    finder_sample_t s;
+    hud_finder(in, &s);
+    return dgram_send(fd, FINDER_SOCKET, &s, sizeof s);
+}
+
 static void hud_withdraw(hud_out_t *o) {
     if (unlink(o->path) == 0 || errno == ENOENT) {
         if (o->map) { munmap(o->map, o->len); o->map = NULL; }
@@ -212,6 +233,11 @@ static void hud_alarm(int fd, alarm_t *a, const g3h_params_t *p, int loud) {
     if (dgram_send(fd, BEEP_SOCKET, &m, sizeof m)) __atomic_fetch_add(&g_alarms[level], 1u, __ATOMIC_RELAXED);
 }
 
+/* A finder that listens beeps by itself: no alarm meanwhile */
+static void hud_sounds(int fd, alarm_t *a, const hud_in_t *in, const g3h_params_t *p, int loud) {
+    hud_alarm(fd, a, p, hud_levels(fd, in) ? 0 : loud);
+}
+
 static void *run(void *arg) {
     (void)arg;
     const struct sched_param sp = { 0 };            /* not the viewer's real-time priority: last in line */
@@ -243,7 +269,7 @@ static void *run(void *arg) {
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
-        hud_alarm(sounds, &alarm, &p, set.signal_alarm);
+        hud_sounds(sounds, &alarm, &in, &p, set.signal_alarm);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
         __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);

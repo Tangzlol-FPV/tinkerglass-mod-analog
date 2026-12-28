@@ -157,6 +157,54 @@ int main(void) {
     in.four = 0; hud_params(&in, &d, &shown, &p); CHECK(p.headband == 0);
     in.four = 1; in.headband = 0;
 
+    /* what a finder is told: each antenna's level as its bars have it; with fewer than four none is known */
+    {
+        finder_sample_t f;
+        const hud_in_t all = { .ants = 15, .four = 1, .power = POWER(0, 1, 100, 10), .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
+        hud_finder(&all, &f);
+        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.lines == 95 && f.four && !strcmp(f.channel, "R6"));
+        CHECK(f.ant[0] == FINDER_NO_DB && f.ant[1] == -70 && f.ant[2] == -50 && f.ant[3] == -60);
+        const hud_in_t one = { .ants = ANTS(4), .sync = 40, .signal_db = -61 };
+        hud_finder(&one, &f);
+        CHECK(!f.four && f.db == -61 && f.lines == 40 && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
+        /* no frame of the radio yet: no level, not 0 dB */
+        const hud_in_t none = { .channel = "R6" };
+        hud_finder(&none, &f);
+        CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
+
+        /* over its socket, as long as somebody listens */
+        char root[] = "/tmp/tg-levels-XXXXXX", dir[64];
+        if (!mkdtemp(root)) abort();
+        snprintf(dir, sizeof dir, "%s/analog", root);
+        if (mkdir(dir, 0755) < 0 || setenv("TG_RUN_ROOT", root, 1) < 0) abort();
+        const int out = dgram_open();
+        CHECK(out >= 0 && !hud_levels(out, &all));
+        const int ear = dgram_listen(FINDER_SOCKET);
+        memset(&f, 0, sizeof f);
+        CHECK(ear >= 0 && hud_levels(out, &all) && dgram_newest(ear, &f, sizeof f));
+        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.ant[3] == -60 && !strcmp(f.channel, "R6"));
+        /* it beeps by itself: no alarm as long as it listens, and none for what was good meanwhile */
+        const g3h_params_t good = { .cvbs_ok = 1, .quality = 3 }, gone = { 0 };
+        const int ui = dgram_listen(BEEP_SOCKET);
+        alarm_t a = { 0 };
+        beep_msg m;
+        for (int i = 0; i < 2 * ALARM_ARM; i++) { hud_sounds(out, &a, &all, &good, 1); CHECK(dgram_newest(ear, &f, sizeof f)); }
+        hud_sounds(out, &a, &all, &gone, 1);
+        close(ear);
+        dgram_unlink(FINDER_SOCKET);
+        CHECK(!hud_levels(out, &all));
+        hud_sounds(out, &a, &all, &gone, 1);
+        CHECK(ui >= 0 && !a.armed && !dgram_newest(ui, &m, sizeof m));
+        for (int i = 0; i < ALARM_ARM; i++) hud_sounds(out, &a, &all, &good, 1);
+        hud_sounds(out, &a, &all, &gone, 1);
+        CHECK(dgram_newest(ui, &m, sizeof m) && m.note[0].hz == 2000);
+        close(ui);
+        dgram_unlink(BEEP_SOCKET);
+        close(out);
+        CHECK(rmdir(dir) == 0 && rmdir(root) == 0);
+        unsetenv("TG_RUN_ROOT");
+    }
+
     /* near the end of range: amber before the lines fail, once it has been down to one bar for 2 s; as long to go */
     in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
     in.signal_db = -81;
