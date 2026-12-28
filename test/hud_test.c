@@ -164,9 +164,9 @@ int main(void) {
         hud_finder(&all, &f);
         CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.lines == 95 && f.four && !strcmp(f.channel, "R6"));
         CHECK(f.ant[0] == FINDER_NO_DB && f.ant[1] == -70 && f.ant[2] == -50 && f.ant[3] == -60);
-        const hud_in_t one = { .ants = ANTS(4), .sync = 40, .signal_db = -61 };
+        const hud_in_t one = { .ants = ANTS(4), .power = POWER(1, 1, 100, 10), .sync = 40, .signal_db = -61 };
         hud_finder(&one, &f);
-        CHECK(!f.four && f.db == -61 && f.lines == 40 && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
+        CHECK(!f.four && f.db == -61 && f.lines == 40 && f.ant[1] == FINDER_NO_DB && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
         /* no frame of the radio yet: no level, not 0 dB */
         const hud_in_t none = { .channel = "R6" };
         hud_finder(&none, &f);
