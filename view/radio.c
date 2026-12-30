@@ -413,11 +413,13 @@ static void lines_drop(const uint8_t *p, unsigned n) {
 static void twins_find(void) {
     static uint64_t at[TWIN_PAGES];
     uint64_t r[48][2];
+    const char mem[] = TG_RADIO_TWIN_MEM;
+    if (!mem[0]) { fprintf(stderr, "radio: its transfers are read past the cache\n"); return; }
     const uint64_t t0 = now_us();
     FILE *const io = fopen("/proc/iomem", "r");
     const int n = io ? ram_free(io, r, 48) : 0;
     if (io) fclose(io);
-    const int m = open("/dev/mem", O_RDONLY | O_CLOEXEC);
+    const int m = open(mem, O_RDONLY | O_CLOEXEC);
     unsigned found = 0, twins = 0;
     if (m < 0 || !n) { if (m >= 0) close(m); fprintf(stderr, "radio: its transfers are read past the cache\n"); return; }
     memset(at, 0, sizeof at);

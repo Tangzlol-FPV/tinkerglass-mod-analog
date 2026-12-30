@@ -5,7 +5,7 @@
   "name": "Analog FPV",
   "version": "0.9.0",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas (maximum-ratio combining) for a steadier picture on weak links. Band search lists active channels. Adds ANALOG to the Select Aircraft menu. Stable on Goggles 3 (firmware 01.00.1600), new on Goggles N3 (01.00.0900).",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas (maximum-ratio combining) for a steadier picture on weak links. Band search lists active channels. Adds Analog to the Select Aircraft menu. Stable on Goggles 3 (firmware 01.00.1600), new on Goggles N3 (01.00.0900).",
   "images": [
     "docs/screenshots/aircraft-list.png",
     "docs/screenshots/bottom-menu.png",
@@ -50,14 +50,15 @@
   "capabilities": [
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
-    "adds an ANALOG row to the stock Select Aircraft menu",
-    "records what the goggles show with their own recorder while analog is on, also when another mod asks for it",
+    "adds an Analog row to the stock Select Aircraft menu",
+    "records what the goggles show with their own recorder while analog is on, also on two pushes of Back, when another mod asks for it or, if set, by itself",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
     "beeps with DJI's buzzer player when the analog picture gets weak, if the signal alarm is on",
+    "with Power save or Power off after set, parks the radio when unused, and switches the goggles off after a 60 s warning",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -76,11 +77,17 @@
         "capture.c",
         "clip_poll.c",
         "entry.c",
+        "idle.c",
         "movtime.c",
         "playback.c",
+        "power_off.c",
+        "power_watch.c",
         "record.c",
         "see_through.c",
         "stock_ui.c"
+      ],
+      "libs": [
+        "m"
       ]
     },
     "bins": {
@@ -132,6 +139,13 @@
     }
   },
   "config": {
+    "auto_rec": {
+      "type": "bool",
+      "label": "Auto REC",
+      "default": false,
+      "live": true,
+      "help": "Records by itself: from the moment the picture locks until it has been gone for 5 seconds. One you stop yourself stays stopped until the picture has been gone; one you start yourself is not stopped."
+    },
     "bandwidth": {
       "type": "enum",
       "label": "Bandwidth",
@@ -237,6 +251,13 @@
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
     },
+    "cross_colour": {
+      "type": "bool",
+      "label": "Cross-colour filter",
+      "default": false,
+      "live": true,
+      "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",
@@ -279,6 +300,13 @@
       "live": true,
       "help": "Mixes still parts of the picture with the frame before: less grain, by the noise the decoder measures. Also mends the dots left by clicks of a weak signal. Applies at once."
     },
+    "grain_filter": {
+      "type": "bool",
+      "label": "Grain filter",
+      "default": true,
+      "live": true,
+      "help": "Smooths the grain in level parts of a noisy picture, such as the sky. Edges and the OSD stay; the finest texture softens, and at the edge of range thin OSD strokes get a little fainter. A clean picture is unchanged. Applies at once."
+    },
     "search_on_open": {
       "type": "bool",
       "label": "Search on open",
@@ -292,6 +320,44 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
+    },
+    "power_save": {
+      "type": "enum",
+      "label": "Power save",
+      "default": "Off",
+      "options": [
+        "Off",
+        "1 min",
+        "5 min",
+        "10 min"
+      ],
+      "live": true,
+      "help": "Goggles 3 only. Experimental. Unused this long and without a signal for as long, the picture ends and the radio parks with the memory clock lowered. A key, a move or putting the goggles on brings the picture back. Off: no park."
+    },
+    "power_off": {
+      "type": "enum",
+      "label": "Power off after",
+      "default": "Off",
+      "options": [
+        "Off",
+        "5 min",
+        "10 min",
+        "15 min",
+        "30 min"
+      ],
+      "live": true,
+      "help": "Goggles 3 only. Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the time set for Power save. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
+    },
+    "power_volume": {
+      "type": "int",
+      "label": "Warning volume",
+      "default": 50,
+      "min": 0,
+      "max": 200,
+      "step": 10,
+      "unit": "%",
+      "live": true,
+      "help": "Loudness of the warning's clicks; 100 % is a stock button click, whatever the Sounds mod is set to. A change plays one click. 0: silent, and then the goggles never switch off."
     }
   },
   "menu": [
@@ -314,7 +380,7 @@
     "order": 25,
     "glyph": "picture",
     "idle": "Off",
-    "hint": "In Select Aircraft, pick ANALOG",
+    "hint": "In Select Aircraft, pick Analog",
     "card": true,
     "footer": "Analog",
     "pills": [

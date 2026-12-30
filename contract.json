@@ -24,7 +24,9 @@
     },
     "l1c_dump_base_ptr": { "zv902": 1897932672, "zv300": 1897930204 },
     "l1c_rxdfe_dump_ctl": { "zv902": 1897936436, "zv300": 1897934436 },
-    "iq_dump_fallback": 1342308352
+    "iq_dump_fallback": 1342308352,
+    "$comment_twin": "Reading the radio's transfer memory through a cached mapping (view/radio.c, twins_find) opens this device once; empty skips the optimization and keeps the uncached copy. N3's kernel refuses /dev/mem reads of System RAM.",
+    "twin_mem": { "zv902": "/dev/mem", "zv300": "" }
   },
   "symbols": {
     "$comment": "The radio application firmware's Thumb-2 functions (bit 0 set), per platform, used by hook/hook.c. zv300 values from analog-n3 (N3 fw 01.00.0900); dev_control and pkt_init (small pieces: a USB packet sent without a copy) read in both firmwares' own code, 2026-12-19).",
@@ -191,7 +193,7 @@
     "pal_fps_den": 1000,
     "ntsc_fps_num": 60000,
     "ntsc_fps_den": 1001,
-    "$comment_request": "Another mod's way to a recording: this file in the mod's data directory, \"on\" or \"off\" and nothing else, put there by rename (entry.c rec_request, README.md \"Recording from another mod\").",
+    "$comment_request": "Another mod's way to a recording: this file in the mod's data directory, \"on\", \"off\" or \"toggle\" and nothing else, put there by rename (entry.c rec_request, README.md \"Recording from another mod\").",
     "request_file": "rec-toggle"
   },
   "capture": {
@@ -240,6 +242,20 @@
     "base_ppm": { "zv902": 0, "zv300": -999 },
     "pal_base_ppm": { "zv902": 0, "zv300": -21 },
     "most_ppm": 250
+  },
+
+  "power": {
+    "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on 01.00.1600 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
+    "request_file": "power-want",
+    "nohold_file": "/dev/analog-power-nohold",
+    "ddr_devfreq": "/sys/class/devfreq/scmi_dev.3",
+    "ddr_hz": { "zv902": 2000000000, "zv300": 0 },
+    "ddr_saved": "ddrfreq.saved",
+    "off_level": 6,
+    "sysmode_client": { "zv902": 7168, "zv300": 0 },
+    "buzzer_policy": { "zv902": 480, "zv300": 0 },
+    "buzzer_mute": { "zv902": 409, "zv300": 0 },
+    "buzzer_context": 8
   },
 
   "paths": {

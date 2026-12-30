@@ -136,14 +136,16 @@ static int lease_take(void) {
         if (fstat(fd, &a) || stat(g_lease_path, &b) || a.st_ino != b.st_ino || a.st_dev != b.st_dev) { close(fd); continue; }
         char line[64];
         memset(line, ' ', sizeof line);
-        /* the joystick pushed up is ours while the UI shows nothing that takes the buttons: the quick bar (quickkey.c) */
+        /* the joystick pushed up and Back are ours while the UI shows nothing that takes the buttons (quickkey.c) */
         int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d", (int)getpid(), TG_KEY_UP_CODE);
+        if (quickkey_open()) n += snprintf(line + n, sizeof line - (size_t)n, ",%d", TG_KEY_BACK_CODE);
         line[n] = ' '; line[sizeof line - 1] = '\n';
-        if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { close(fd); return -1; }
+        if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { quickkey_stop(); close(fd); return -1; }
         for (int i = 0; i < 50; i++) {
             if (access(g_ack_path, F_OK) == 0) { S.lease = fd; quickkey_start(); return 0; }
             usleep(20000);
         }
+        quickkey_stop();
         unlink(g_lease_path); close(fd);
         return -1;
     }
