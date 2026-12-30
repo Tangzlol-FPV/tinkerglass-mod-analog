@@ -3,8 +3,9 @@
  *
  * The programs run outside the UI; their patterns come as datagrams (beep.h). A thread of its own plays them through
  * DJI's BuzzerManager::playBack, as the Sounds mod plays its clicks: nothing is opened or written that the stock UI does
- * not write, and DJI's mute flag and its mutex apply. Where the Sounds mod is on with "Apply to all sounds", its volume
- * and its Off apply too.
+ * not write, and DJI's mute flag and its mutex apply. The power-off warning goes past that mutex (power_watch.c), so
+ * one of this mod's own is held around each note. Where the Sounds mod is on with "Apply to all sounds", its volume and
+ * its Off apply too.
  *
  * Only the newest pattern counts: one that comes while another sounds replaces those waiting, so nothing is late.
  *
@@ -19,6 +20,7 @@
 #include "beep.h"
 #include "beeper.h"
 #include "dgram.h"
+#include "power_watch.h"
 #include "tg_sym.h"
 
 static const tg_host *H;
@@ -31,8 +33,10 @@ static void play(const beep_msg *m)
     if (!mgr) return;
     for (uint32_t i = 0; i < m->n; i++) {
         const beep_note *b = &m->note[i];
-        if (b->duty) g_play_back(mgr, b->hz, b->duty, b->ms);
-        else usleep((useconds_t)b->ms * 1000);
+        if (!b->duty) { usleep((useconds_t)b->ms * 1000); continue; }
+        pthread_mutex_lock(&g_buzzer_mu);
+        g_play_back(mgr, b->hz, b->duty, b->ms);
+        pthread_mutex_unlock(&g_buzzer_mu);
     }
 }
 
