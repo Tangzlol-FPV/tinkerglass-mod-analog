@@ -11,7 +11,7 @@
 #define FINDER_NO_DB (-128)
 typedef struct {
     uint32_t magic;
-    int16_t db;                 /* analog.status's signal_db: the strongest antenna's; FINDER_NO_DB: no frame yet */
+    int16_t db;                 /* analog.status's signal_db: the strongest antenna's; FINDER_NO_DB: no frame yet, or next to nothing */
     uint8_t lines;              /* %, the last second's lines on time: a picture, whoever's it is */
     uint8_t four;               /* ant[] says each antenna's */
     int8_t ant[4];              /* dB as db, R0 R1 A2 A3 (these two also while their receiver is on its antenna in the headband);

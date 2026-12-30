@@ -157,7 +157,7 @@ int main(void) {
     in.four = 0; hud_params(&in, &d, &shown, &p); CHECK(p.headband == 0);
     in.four = 1; in.headband = 0;
 
-    /* what a finder is told: each antenna's level as its bars have it; with fewer than four none is known */
+    /* what a finder is told: each antenna's level as it comes; with fewer than four none is known */
     {
         finder_sample_t f;
         const hud_in_t all = { .ants = 15, .four = 1, .power = POWER(0, 1, 100, 10), .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
@@ -178,6 +178,10 @@ int main(void) {
         hud_finder(&odd, &f);
         CHECK(f.db == -110 && f.ant[1] == FINDER_NO_DB && f.ant[2] == -110 && f.ant[3] == -120 && !strcmp(f.channel, "CH1"));
         odd.signal_db = 200; hud_finder(&odd, &f); CHECK(f.db == 200 && f.ant[2] == 127);
+        /* more than 60 dB below the strongest: next to nothing */
+        const hud_in_t faint = { .ants = 15, .four = 1, .power = POWER(1, 1, 1e7f, 100), .signal_db = 0 };
+        hud_finder(&faint, &f);
+        CHECK(f.ant[0] == FINDER_NO_DB && f.ant[2] == 0 && f.ant[3] == -50);
 
         /* over its socket, as long as somebody listens */
         char root[] = "/tmp/tg-levels-XXXXXX", dir[64];

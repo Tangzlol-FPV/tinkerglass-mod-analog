@@ -563,8 +563,8 @@ by three seconds of a good picture: an empty channel is silent.
 | lost | "No video signal" | two long low ones, every 1.6 s for 5 s, then silence until the next good picture |
 
 A better level counts after two seconds, so fading does not start an alarm anew each time. Switching a transmitter off sounds like
-a lost picture. While a finder listens on `finder.sock` the alarm is silent, as the finder beeps by itself. `radio.log`'s 10 s line
-counts the alarms sent to the UI. It is a help, not a guarantee.
+a lost picture. While a finder listens on `finder.sock` the alarm is silent, as the finder beeps by itself; one that hangs counts as
+gone after a second or so. `radio.log`'s 10 s line counts the alarms sent to the UI. It is a help, not a guarantee.
 
 The Sounds mod's volume and its Off apply to the alarm too while its Apply to all sounds is on. At that mod's default of 50 % the
 notes have a duty of 6 % instead of 12 % (Soft) and 15 % instead of 35 % (Loud).
