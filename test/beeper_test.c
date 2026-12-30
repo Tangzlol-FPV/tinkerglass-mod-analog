@@ -11,9 +11,11 @@ static struct { int hz, duty, ms; } played[64];
 static int nplayed;                                     /* atomic */
 static int hold;                                        /* atomic: a note sounds until it is 0 again */
 static void *instance(void) { return &played; }
+pthread_mutex_t g_buzzer_mu = PTHREAD_MUTEX_INITIALIZER;        /* power_watch.c's */
 static int play_back(void *m, int hz, int duty, int ms)
 {
     CHECK(m == &played);
+    CHECK(pthread_mutex_trylock(&g_buzzer_mu) == EBUSY);        /* never into a click of the power-off warning, nor it into this */
     const int i = __atomic_load_n(&nplayed, __ATOMIC_RELAXED);
     if (i < 64) { played[i].hz = hz; played[i].duty = duty; played[i].ms = ms; }
     __atomic_store_n(&nplayed, i + 1, __ATOMIC_RELEASE);
