@@ -42,6 +42,7 @@
 #include "logstamp.h"
 #include "pace.h"
 #include "picture.h"
+#include "grain.h"
 #include "radio.h"
 #include "scan.h"
 #include "screen.h"
@@ -235,6 +236,7 @@ static void *scaler(void *arg) {
     (void)arg;
     static scaler_t s;
     static calm_t calm;
+    static grain_t grain;
     first_in_line(PRIO_WORK);
     for (;;) {
         pthread_mutex_lock(&P.mu);
@@ -275,6 +277,7 @@ static void *scaler(void *arg) {
                 for (int l = lines; l < have || (state == SHOW && rows < g_height);) {
                     const int e = l + 8 < have ? l + 8 : have;
                     field_calm(&calm, f, l, e);
+                    field_grain(&grain, f, l, e);
                     field_tone(&s, &tone, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
@@ -378,7 +381,8 @@ static void field_begin(void) {
     K.done = 0;
     /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
     static int v_locked;
-    if (D.v_locked && !v_locked) memset(&V.parity, 0, sizeof V.parity);
+    if (D.phase_changed || (D.v_locked && !v_locked)) memset(&V.parity, 0, sizeof V.parity);
+    D.phase_changed = 0;
     v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
@@ -1136,8 +1140,9 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     tone_read();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
     D.no_weak = !set.weak_picture;
+    D.xc_on = set.cross_colour;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1224,8 +1229,9 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
                 D.no_weak = !set.weak_picture;
+                D.xc_on = set.cross_colour;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

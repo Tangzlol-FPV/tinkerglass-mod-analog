@@ -41,6 +41,7 @@
 #include "tg_request.h"
 #include "tg_status.h"
 #include "entry.h"
+#include "power_watch.h"
 #include "record.h"
 #include "see_through.h"
 #include "stock_ui.h"
@@ -154,6 +155,14 @@ static void last_line(const char *text, char *out, size_t n)
     }
 }
 
+static int home_line(char *out, size_t n, const char *self, const char *tone, const char *value, const char *detail,
+                     const char *shortv)
+{
+    const int k = snprintf(out, n, "%stone=%s\nvalue=%s\ndetail=%s\nshort=%s\npill=picture %s -\n", self, tone, value, detail,
+                           shortv, tone);
+    return k > 0 && (size_t)k < n ? k : -1;
+}
+
 /* Home's row and card, the LIVE footer and the pill (mod.json home, tg_status.h), from what the worker reads anyway.
  * self: the writer's lines (tg_status_self); running: the service holds its lock; coming: analog was on last and
  * the service is not up yet; failed: the service this UI saw gave up. */
@@ -177,6 +186,9 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
     int tone = GREY;
     const char *value = "Off", *shortv = "Off";
     snprintf(detail, sizeof detail, "%s", flying ? "O4 armed" : chan);
+    if (running && !strncmp(status, "state=parked\n", 13)) {
+        return home_line(out, n, self, tones[BLUE], "Radio parked", tuned, "Parked");
+    }
     if (!running && !coming) {
         if (failed) { tone = RED; value = "Failed"; shortv = "Failed"; snprintf(detail, sizeof detail, "Back to O4"); }
     } else if (!running || !strncmp(status, "state=starting\n", 15)) {
@@ -209,9 +221,7 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
         tone = AMBER; value = "Stopping\xe2\x80\xa6"; shortv = "Stopping";
         snprintf(detail, sizeof detail, "Back to O4");
     }
-    const int k = snprintf(out, n, "%stone=%s\nvalue=%s\ndetail=%s\nshort=%s\npill=picture %s -\n", self, tones[tone],
-                           value, detail, shortv, tones[tone]);
-    return k > 0 && (size_t)k < n ? k : -1;
+    return home_line(out, n, self, tones[tone], value, detail, shortv);
 }
 
 /* ---- the file side ------------------------------------------------------- */
@@ -381,7 +391,7 @@ static void refuse_start(const char *last, int ours)
 static int works(const char *status)
 {
     return !strncmp(status, "state=viewing\n", 14) || !strncmp(status, "state=searched\n", 15)
-        || !strncmp(status, "state=live\n", 11);
+        || !strncmp(status, "state=live\n", 11) || !strncmp(status, "state=parked\n", 13);
 }
 
 static int status_changed(const char *path, const struct stat *before)
@@ -472,7 +482,8 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
-/* Another mod's request file, consumed; anything but "on" and "off" asks nothing */
+/* The request file of another mod or of the picture (view/quickkey.c), consumed; anything but "on", "off" and "toggle" asks
+ * nothing */
 static int rec_request(void)
 {
     char v[8];
@@ -480,7 +491,14 @@ static int rec_request(void)
     if (rename(g_rec, g_rec_taken)) return REC_ASK_NONE;
     const long n = read_file(g_rec_taken, v, sizeof v);
     remove(g_rec_taken);        /* a directory too: it would stop the next one */
+    if (n == 6 && !memcmp(v, "toggle", 6)) return record_active() ? REC_ASK_STOP : REC_ASK_START;
     return n == 2 && !memcmp(v, "on", 2) ? REC_ASK_START : n == 3 && !memcmp(v, "off", 3) ? REC_ASK_STOP : REC_ASK_NONE;
+}
+
+static int auto_rec(void)
+{
+    char v[8];
+    return H->cfg_get(NULL, "auto_rec", v, sizeof v) > 0 && v[0] == '1';
 }
 
 static void stock_ui_step(void)
@@ -497,7 +515,9 @@ static void stock_ui_step(void)
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
     record_request(rec_request());
+    record_auto(on && auto_rec(), have ? status : NULL);
     record_step(on, have ? status : NULL);
+    power_watch_step(on, have ? status : "");
 }
 
 static void home_step(void)
@@ -615,6 +635,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
     entry_run_paths(H, g_dir);
+    power_watch_start(H, g_dir);
     char files[200];
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
     if (TG_PATHS_VIEW_BIN[0] == '/') snprintf(g_view, sizeof g_view, "%s", TG_PATHS_VIEW_BIN);

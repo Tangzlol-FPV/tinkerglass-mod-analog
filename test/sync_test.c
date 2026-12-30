@@ -25,17 +25,22 @@ static double vi_late;                          /* us the vertical interval's pu
 static double sag;                              /* the level's swing over a field, in sync heights (AC coupling) */
 static int broads = 6;                          /* the broad pulses of a field sync */
 static int bright;                              /* the right edge of the picture is white from line 100 to 170 */
+static int pal;                                 /* the camera is a PAL one (625/50); 0: NTSC (525/59.94) */
 
-/* frequency in radians a sample: blanking -0.65, sync 0.45 below, picture up to 1.1 above (as measured on our recordings) */
+/* frequency in radians a sample: blanking -0.65, sync 0.45 below, picture up to 1.1 above (as measured on our recordings).
+ * NTSC (pal == 0) is unchanged; PAL uses the 625-line grid and a 15 half-line vertical interval (5 eq / 5 broad / 5 eq). */
 static double picture(double n) {
-    const double t = (n - n0) / PL;
-    const long hl = (long)floor(2 * t);
-    const long j = ((hl % 1050) + 1050) % 1050, fj = j % 525;
-    double x = (2 * t - (double)hl) * PL / 2 / US;                 /* us into the half line */
-    if (fj < 18 && (x -= vi_late) < 0) return -0.65;
-    const int eq = fj < 6 || (fj >= 6 + broads && fj < 18), broad = fj >= 6 && fj < 6 + broads, start = j % 2 == 0, normal = fj >= 18;
+    const double pl = pal ? FS / 15625 : PL, t = (n - n0) / pl;
+    const long hl = (long)floor(2 * t), field = pal ? 625 : 525, vi = pal ? 15 : 18;   /* half lines a field; of the interval */
+    const long j = ((hl % (2 * field)) + 2 * field) % (2 * field), fj = j % field;
+    double x = (2 * t - (double)hl) * pl / 2 / US;                 /* us into the half line */
+    if (fj < vi && (x -= vi_late) < 0) return -0.65;
+    int eq, broad;
+    if (pal) { eq = fj < 5 || (fj >= 10 && fj < 15); broad = fj >= 5 && fj < 10; }
+    else     { eq = fj < 6 || (fj >= 6 + broads && fj < 18); broad = fj >= 6 && fj < 6 + broads; }
+    const int start = j % 2 == 0, normal = fj >= vi;
     if ((eq && x < 2.3) || (broad && x < 27.1) || (normal && start && x < 4.7)) return -0.65 - 0.45;
-    const double lx = start ? x : x + PL / 2 / US;
+    const double lx = start ? x : x + pl / 2 / US;
     if (bright && normal && fj >= 200 && fj < 340 && lx > 45 && lx < 62.0) return 0.45;
     if (normal && fj >= 42 && lx > 10.9 && lx < 62.0) return -0.65 + 1.1 * (((int)((lx - 10.9) / 6.4) & 1) ? 0.3 : 0.8);
     return -0.65;
@@ -429,13 +434,13 @@ static double weak_off(void) {
     return at - half_lines_in * floor(at / half_lines_in + 0.5);
 }
 
-static void weak_start(int field, int pal) {
+static void weak_start(int field, int is_pal) {
     memset(&d, 0, sizeof d);
     fm_cvbs_init(&d, (uint32_t)FS, 1);
     d.steady_black = 1;
     fed = 0; phase = 0; n0 = 400.3 + 100 * PL; rs = 88172645463325252ull;
-    half_lines_in = field; weak_broad = pal ? 5 : 6; weak_extra = 0;
-    weak_pl = pal ? FS / 15625.0 : PL;
+    half_lines_in = field; weak_broad = is_pal ? 5 : 6; weak_extra = 0;
+    weak_pl = is_pal ? FS / 15625.0 : PL;
 }
 
 /* The fields of a signal too weak for field_sync(): found, and where the camera has them, interlaced or not. Half lines at the
@@ -477,7 +482,33 @@ static void weak_fields(void) {
     CHECK(d.v_locked && fabs(weak_off()) < 0.6, "the fields moved in noise, and are not followed: %.1f half lines off", weak_off());
 }
 
+/* A PAL camera after noise, or in place of an NTSC one: its line period is taken within 60 ms. Three pulses move the
+ * period less than half the way from NTSC's to PAL's, so before the fix a failed lock began with NTSC's period again each
+ * time and never crossed over (for up to ~0.7 s here). See tinkerglass-org/tinkerglass-mod-analog#57. */
+static void pal_comes(void) {
+    for (int s = 0; s < 20; s++) {
+        memset(&d, 0, sizeof d);
+        fm_cvbs_init(&d, (uint32_t)FS, 1);
+        fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull + (uint64_t)s * 7919;
+        run((long)((s & 1 ? 0.3 : 0.2 + 0.3 * urand()) * FS), !(s & 1));     /* noise, or an NTSC camera */
+        pal = 1; n0 = (double)fed + 1000 * PL * urand();
+        run((long)(0.06 * FS), 0);
+        CHECK(d.hsync_locked && fabs(d.p_est / (FS / 15625) - 1) < 300e-6,
+              "PAL after %s, start %d: %s, line period %.2f samples, not %.2f",
+              s & 1 ? "NTSC" : "noise", s, d.hsync_locked ? "locked" : "no lock", d.p_est, FS / 15625);
+        pal = 0;
+    }
+}
+
 int main(void) {
+    /* The weak detector moves a live lock to the opposite half line without a falling edge. */
+    fm_cvbs_demod_t move = { .line_ctr = 1000, .vh_line = 999, .vh_n = 12, .vw_best = 1.0f,
+        .vw_at = 1985, .vw_last = 1461, .vw_hits = 1, .v_locked = 1, .cur_line = 8, .vs_frac = 0.25f };
+    half_line_field(&move);
+    CHECK(move.v_locked && move.phase_changed && move.vs_frac == 0.75f, "phase change missed");
+    move.phase_changed = 0; move.vw_best = 1.0f;
+    half_line_field(&move);
+    CHECK(!move.phase_changed, "unchanged phase discarded votes");
     scenario(1);
     false_field_syncs();
     other_broads();
@@ -488,6 +519,7 @@ int main(void) {
     cut_anyhow();
     starts_in_noise();
     period_after_noise();
+    pal_comes();
     field_edge_gaps();
     levels_after_snow();
     weak_fields();
