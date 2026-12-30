@@ -171,38 +171,55 @@ int main(void) {
         const hud_in_t none = { .sync = 40, .four = 1, .power = POWER(1, 1, 100, 10), .channel = "R6" };
         hud_finder(&none, &f);
         CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && f.ant[2] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
+        /* what does not fit: a level below a byte's is none, a longer name is cut and still ends */
+        hud_in_t odd = all;
+        odd.signal_db = -110; odd.channel = "CH12";
+        memset(&f, 0x55, sizeof f);
+        hud_finder(&odd, &f);
+        CHECK(f.db == -110 && f.ant[1] == FINDER_NO_DB && f.ant[2] == -110 && f.ant[3] == -120 && !strcmp(f.channel, "CH1"));
+        odd.signal_db = 200; hud_finder(&odd, &f); CHECK(f.db == 200 && f.ant[2] == 127);
 
         /* over its socket, as long as somebody listens */
         char root[] = "/tmp/tg-levels-XXXXXX", dir[64];
         if (!mkdtemp(root)) abort();
         snprintf(dir, sizeof dir, "%s/analog", root);
         if (mkdir(dir, 0755) < 0 || setenv("TG_RUN_ROOT", root, 1) < 0) abort();
-        const int out = dgram_open();
-        CHECK(out >= 0 && !hud_levels(out, &all));
-        const int ear = dgram_listen(FINDER_SOCKET);
-        memset(&f, 0, sizeof f);
-        CHECK(ear >= 0 && hud_levels(out, &all) && dgram_newest(ear, &f, sizeof f));
-        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.ant[3] == -60 && !strcmp(f.channel, "R6"));
-        /* it beeps by itself: no alarm as long as it listens, and none for what was good meanwhile */
+        const int out = dgram_open(), levels = levels_open(), ui = dgram_listen(BEEP_SOCKET);
         const g3h_params_t good = { .cvbs_ok = 1, .quality = 3 }, gone = { 0 };
-        const int ui = dgram_listen(BEEP_SOCKET);
         alarm_t a = { 0 };
         beep_msg m;
-        for (int i = 0; i < 2 * ALARM_ARM; i++) { hud_sounds(out, &a, &all, &good, 1); CHECK(dgram_newest(ear, &f, sizeof f)); }
-        hud_sounds(out, &a, &all, &gone, 1);
+        CHECK(out >= 0 && ui >= 0 && levels >= 0 && !hud_levels(levels, &all));
+        for (int i = 0; i < ALARM_ARM; i++) hud_sounds(out, levels, &a, &all, &good, 1);
+        CHECK(a.armed);
+        const int ear = dgram_listen(FINDER_SOCKET);
+        memset(&f, 0, sizeof f);
+        /* it beeps by itself: no alarm as long as it listens, though one was ready, and none for what was good meanwhile */
+        hud_sounds(out, levels, &a, &all, &gone, 1);
+        CHECK(ear >= 0 && !a.armed && dgram_newest(ear, &f, sizeof f));
+        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.ant[3] == -60 && !strcmp(f.channel, "R6"));
+        for (int i = 0; i < 2 * ALARM_ARM; i++) { hud_sounds(out, levels, &a, &all, &good, 1); CHECK(dgram_newest(ear, &f, sizeof f)); }
+        hud_sounds(out, levels, &a, &all, &gone, 1);
         CHECK(dgram_newest(ear, &f, sizeof f));
-        hud_sounds(out, &a, &all, &gone, 0);            /* the alarm's setting is not the finder's: told with it off too */
+        hud_sounds(out, levels, &a, &all, &gone, 0);    /* the alarm's setting is not the finder's: told with it off too */
         CHECK(dgram_newest(ear, &f, sizeof f));
         close(ear);
         dgram_unlink(FINDER_SOCKET);
-        CHECK(!hud_levels(out, &all));
-        hud_sounds(out, &a, &all, &gone, 1);
-        CHECK(ui >= 0 && !a.armed && !dgram_newest(ui, &m, sizeof m));
-        for (int i = 0; i < ALARM_ARM; i++) hud_sounds(out, &a, &all, &good, 1);
-        hud_sounds(out, &a, &all, &gone, 1);
+        CHECK(!hud_levels(levels, &all));
+        hud_sounds(out, levels, &a, &all, &gone, 1);
+        CHECK(!a.armed && !dgram_newest(ui, &m, sizeof m));
+        /* one that hangs, its socket still there: gone after a second or two, and it does not hold up the alarm's own messages */
+        const int deaf = dgram_listen(FINDER_SOCKET);
+        int told = 0;
+        while (told < 1000 && hud_levels(levels, &all)) told++;
+        CHECK(deaf >= 0 && told >= 2 && told <= 10);
+        for (int i = 0; i < ALARM_ARM; i++) hud_sounds(out, levels, &a, &all, &good, 1);
+        hud_sounds(out, levels, &a, &all, &gone, 1);
         CHECK(dgram_newest(ui, &m, sizeof m) && m.note[0].hz == 2000);
+        close(deaf);
+        dgram_unlink(FINDER_SOCKET);
         close(ui);
         dgram_unlink(BEEP_SOCKET);
+        close(levels);
         close(out);
         CHECK(rmdir(dir) == 0 && rmdir(root) == 0);
         unsetenv("TG_RUN_ROOT");

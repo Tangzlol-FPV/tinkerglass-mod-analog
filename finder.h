@@ -14,7 +14,8 @@ typedef struct {
     int16_t db;                 /* analog.status's signal_db: the strongest antenna's; FINDER_NO_DB: no frame yet */
     uint8_t lines;              /* %, the last second's lines on time: a picture, whoever's it is */
     uint8_t four;               /* ant[] says each antenna's */
-    int8_t ant[4];              /* dB as db, R0 R1 A2 A3 as the HUD names them; FINDER_NO_DB: not received */
+    int8_t ant[4];              /* dB as db, R0 R1 A2 A3 (these two also while their receiver is on its antenna in the headband);
+                                 * FINDER_NO_DB: not known, or next to nothing */
     char channel[4];
 } finder_sample_t;
 #endif

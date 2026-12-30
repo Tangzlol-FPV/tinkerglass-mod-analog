@@ -125,7 +125,15 @@ void hud_finder(const hud_in_t *in, finder_sample_t *out) {
     if (in->channel) for (size_t i = 0; i < sizeof out->channel - 1 && in->channel[i]; i++) out->channel[i] = in->channel[i];
 }
 
-/* 1: a finder listens */
+/* The levels' socket, with the least buffer the kernel gives: only a few wait unread, so a finder that hangs counts as gone
+ * after a second or so. The kernel's own limit can be hundreds. */
+static int levels_open(void) {
+    const int fd = dgram_open(), least = 0;
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &least, sizeof least);
+    return fd;
+}
+
+/* 1: a finder listens, and reads */
 static int hud_levels(int fd, const hud_in_t *in) {
     finder_sample_t s;
     hud_finder(in, &s);
@@ -233,9 +241,9 @@ static void hud_alarm(int fd, alarm_t *a, const g3h_params_t *p, int loud) {
     if (dgram_send(fd, BEEP_SOCKET, &m, sizeof m)) __atomic_fetch_add(&g_alarms[level], 1u, __ATOMIC_RELAXED);
 }
 
-/* A finder that listens beeps by itself: no alarm meanwhile */
-static void hud_sounds(int fd, alarm_t *a, const hud_in_t *in, const g3h_params_t *p, int loud) {
-    hud_alarm(fd, a, p, hud_levels(fd, in) ? 0 : loud);
+/* A finder that listens beeps by itself: no alarm meanwhile. A socket each: what it leaves unread fills only the levels' */
+static void hud_sounds(int beeps, int levels, alarm_t *a, const hud_in_t *in, const g3h_params_t *p, int loud) {
+    hud_alarm(beeps, a, p, hud_levels(levels, in) ? 0 : loud);
 }
 
 static void *run(void *arg) {
@@ -259,7 +267,7 @@ static void *run(void *arg) {
     hud_shown_t shown = { 0 };
     hud_battery_t batt = HUD_BATTERY_NONE;
     alarm_t alarm = { 0 };
-    const int sounds = dgram_open();
+    const int sounds = dgram_open(), levels = levels_open();
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
@@ -269,13 +277,14 @@ static void *run(void *arg) {
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
-        hud_sounds(sounds, &alarm, &in, &p, set.signal_alarm);
+        hud_sounds(sounds, levels, &alarm, &in, &p, set.signal_alarm);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
         __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit(&tone)) break;
     }
     if (sounds >= 0) close(sounds);
+    if (levels >= 0) close(levels);
     g_cache.main_valid = 0;
     hud_publish(&out, &g_cache);                    /* the card goes with the picture */
     if (tone >= 0) { close(tone); dgram_unlink(TONE_SOCKET); }      /* before the lock goes: the next viewer's is not touched */
